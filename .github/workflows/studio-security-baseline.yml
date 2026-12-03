@@ -1,0 +1,60 @@
+name: Studio security baseline
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan checked-out history for credentials (redacted)
+        run: |
+          docker run --rm --network none \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 git --redact=100 --no-banner /repo
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Scan available dependency manifests and lockfiles
+        run: |
+          set -euo pipefail
+          if ! git ls-files | grep -E '(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|requirements\.txt|uv\.lock|poetry\.lock|Cargo\.lock|go\.mod|Gemfile\.lock|Podfile\.lock|gradle\.lockfile|Package\.resolved|pom\.xml|composer\.lock)$' > "$RUNNER_TEMP/dependency-files"; then
+            echo "::error::No recognized dependency lockfile or requirements.txt; dependency coverage is UNKNOWN, not a security pass."
+            exit 1
+          fi
+          # Use local vulnerability databases, downloading only vulnerability data.
+          # Do not upload source or SARIF artifacts or use production credentials.
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" \
+            ghcr.io/google/osv-scanner:v2.7.1 scan source --recursive --offline --download-offline-databases /src
+          # A JavaScript package without a lockfile in its directory/ancestor
+          # needs a reviewed dependency inventory; do not silently claim coverage.
+          python3 - <<'PY'
+          import pathlib
+          import subprocess
+          tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
+          locks = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock")
+          missing = []
+          for name in tracked:
+              if pathlib.PurePosixPath(name).name != "package.json":
+                  continue
+              parent = pathlib.PurePosixPath(name).parent
+              if not any(str(p / lock) in tracked for p in (parent, *parent.parents) for lock in locks):
+                  missing.append(name)
+          if missing:
+              print("Dependency coverage incomplete: missing JavaScript lockfiles for", len(missing), "manifest(s)")
+              raise SystemExit(1)
+          PY
