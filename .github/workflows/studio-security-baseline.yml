@@ -18,10 +18,30 @@ jobs:
           persist-credentials: false
       - name: Scan checked-out history for credentials (redacted)
         run: |
+          set -euo pipefail
+          report_dir="$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXX")"
+          trap 'rm -rf "$report_dir"' EXIT
+          status=0
           docker run --rm --network none \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
-            -v "$GITHUB_WORKSPACE:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.24.2 git --redact=100 --no-banner /repo
+            -v "$GITHUB_WORKSPACE:/repo:ro" -v "$report_dir:/report:rw" \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 git --redact=100 --no-banner \
+            --exit-code 2 --report-format json --report-path /report/findings.json /repo || status=$?
+          # Print ONLY locations and rule IDs. Never print matches, secret values,
+          # context snippets, commit messages or upload the raw report.
+          if [ "$status" -eq 2 ]; then
+            python3 - "$report_dir/findings.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              findings = json.load(f)
+          for finding in findings:
+              location = {key: finding.get(key) for key in ("RuleID", "File", "StartLine", "Commit")}
+              print("Credential triage location:", json.dumps(location, ensure_ascii=True))
+          PY
+          elif [ "$status" -ne 0 ]; then
+            echo "::error::Credential scanner did not complete; review the scanner error."
+          fi
+          exit "$status"
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 15
