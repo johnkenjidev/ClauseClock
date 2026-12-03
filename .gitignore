@@ -86,3 +86,8 @@ android-sdk/
 credentials.json
 *.key
 .credentials
+
+# Generated authentication artifacts; never commit live sessions
+/backend/tests/ck.txt
+*.cookies
+cookies.txt
