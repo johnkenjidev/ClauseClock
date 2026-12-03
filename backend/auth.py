@@ -58,7 +58,18 @@ def create_refresh_token(user_id: str) -> str:
 
 
 def decode_token(token: str) -> dict:
-    return jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+    # Require expiry and subject even for correctly signed tokens. PyJWT
+    # normally verifies exp only when present, which permits non-expiring
+    # tokens signed by an older or misconfigured issuer.
+    payload = jwt.decode(
+        token, get_jwt_secret(), algorithms=[JWT_ALGORITHM],
+        options={"require": ["exp", "sub", "type"]},
+    )
+    if not isinstance(payload.get("sub"), str) or not payload["sub"]:
+        raise jwt.InvalidTokenError("Invalid subject")
+    if payload.get("type") not in ("access", "refresh"):
+        raise jwt.InvalidTokenError("Invalid token type")
+    return payload
 
 
 def set_auth_cookies(response, access_token: str, refresh_token: str) -> None:
