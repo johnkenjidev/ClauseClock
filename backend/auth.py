@@ -23,6 +23,27 @@ ACCESS_TTL_MIN = 60 * 12          # 12h access window
 REFRESH_TTL_DAYS = 7
 
 
+TEST_SEED_EMAIL = "test@clauseclock.app"
+
+
+def test_seed_password() -> str | None:
+    """Opt in only for explicitly isolated QA databases, never by default."""
+    if os.getenv("CLAUSECLOCK_ENABLE_TEST_SEED") != "1" or os.getenv("APP_ENV") != "test":
+        return None
+    db_name = os.getenv("DB_NAME", "").lower()
+    if not (db_name == "test" or db_name.startswith("test_") or db_name.endswith("_test")):
+        return None
+    password = os.getenv("CLAUSECLOCK_TEST_SEED_PASSWORD", "")
+    if not 20 <= len(password.encode("utf-8")) <= 72:
+        return None
+    return password
+
+
+def account_allowed(email: str) -> bool:
+    # Block already-issued tokens for the legacy seed account too.
+    return email.lower().strip() != TEST_SEED_EMAIL or test_seed_password() is not None
+
+
 def get_jwt_secret() -> str:
     return os.environ["JWT_SECRET"]
 
