@@ -31,6 +31,8 @@ from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, EmailStr, ValidationError, field_validator
 from pymongo.errors import DuplicateKeyError
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import JSONResponse
+from browser_security import configured_origins, browser_write_allowed
 
 import auth
 import ingestion
@@ -1406,11 +1408,25 @@ async def on_shutdown():
 
 app.include_router(api_router)
 
+# Exact origin list only. Configure the deployed frontend explicitly.
+_TRUSTED_ORIGINS = configured_origins(os.environ.get("CORS_ORIGINS", ""))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o for o in os.environ.get("CORS_ORIGINS", "").split(",") if o],
-    allow_origin_regex=r"https://.*\.preview\.emergentagent\.com",
+    allow_origins=_TRUSTED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def browser_origin_guard(request, call_next):
+    has_session = any(name in request.cookies for name in ("access_token", "refresh_token"))
+    own_origin = f"{request.url.scheme}://{request.url.netloc}"
+    if not browser_write_allowed(
+        request.method, request.headers.get("origin"), own_origin,
+        _TRUSTED_ORIGINS, has_session, request.headers.get("authorization", "")
+    ):
+        return JSONResponse(status_code=403, content={"error": "Untrusted request origin"})
+    return await call_next(request)
