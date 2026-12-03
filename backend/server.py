@@ -49,7 +49,8 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("clauseclock")
 
-TEST_USER = {"email": "test@clauseclock.app", "password": "Test1234!"}
+# Legacy test identity is reserved and disabled outside isolated QA.
+TEST_SEED_EMAIL = auth.TEST_SEED_EMAIL
 
 
 # --------------------------------------------------------------------------
@@ -72,7 +73,7 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Token expired")
     except (auth.jwt.InvalidTokenError, InvalidId):
         raise HTTPException(status_code=401, detail="Invalid token")
-    if not user:
+    if not user or not auth.account_allowed(user.get("email", "")):
         raise HTTPException(status_code=401, detail="User not found")
     return {"id": str(user["_id"]), "email": user["email"], "created_at": user.get("created_at")}
 
@@ -108,6 +109,8 @@ async def _issue_session(response: Response, user_id: str, email: str) -> None:
 @api_router.post("/auth/register")
 async def register(body: Credentials, response: Response):
     email = body.email.lower().strip()
+    if email == TEST_SEED_EMAIL:
+        raise HTTPException(status_code=400, detail="This email is reserved.")
     if len(body.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
     doc = User(email=email, password_hash=auth.hash_password(body.password)).to_mongo()
@@ -124,7 +127,7 @@ async def register(body: Credentials, response: Response):
 async def login(body: Credentials, response: Response):
     email = body.email.lower().strip()
     user = await db.users.find_one({"email": email})
-    if not user or not auth.verify_password(body.password, user["password_hash"]):
+    if not auth.account_allowed(email) or not user or not auth.verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     await _issue_session(response, str(user["_id"]), email)
     return _public_user(user)
@@ -1373,13 +1376,21 @@ async def ensure_collections_and_indexes():
 
 
 async def seed_test_user():
-    existing = await db.users.find_one({"email": TEST_USER["email"]})
-    if not existing:
-        await db.users.insert_one(
-            User(email=TEST_USER["email"],
-                 password_hash=auth.hash_password(TEST_USER["password"])).to_mongo()
-        )
-        logger.info("Seeded test user %s", TEST_USER["email"])
+    password = auth.test_seed_password()
+    if password is None:
+        if os.getenv("CLAUSECLOCK_ENABLE_TEST_SEED") == "1":
+            raise RuntimeError("Test seed requested without valid isolated QA configuration")
+        return
+    existing = await db.users.find_one({"email": TEST_SEED_EMAIL})
+    if existing:
+        # Do not silently rotate or permit the old fixed password.
+        if not auth.verify_password(password, existing["password_hash"]):
+            raise RuntimeError("QA seed password differs from existing account; reprovision the isolated QA database")
+        return
+    await db.users.insert_one(
+        User(email=TEST_SEED_EMAIL, password_hash=auth.hash_password(password)).to_mongo()
+    )
+    logger.info("Seeded isolated QA user")
 
 
 @app.on_event("startup")
